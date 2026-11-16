@@ -106,7 +106,7 @@ CONFIG_RANGE: dict[str, tuple[int, int]] = {
 
 
 class BiliWhalePlugin(Star):
-    """插件入口：生命周期、生物钟驱动、推送与命令。"""
+    """插件入口：生命周期、生物钟驱动与命令。"""
 
     def __init__(self, context: Context, config: AstrBotConfig) -> None:
         super().__init__(context)
@@ -209,7 +209,7 @@ class BiliWhalePlugin(Star):
         if not self.settings.logged_in:
             logger.warning("[bili-whale] 还没配 Cookie，只读功能可用，写操作会被拒绝")
         if not self.settings.owner_umo:
-            logger.warning("[bili-whale] 还没配 OWNER_UMO，唤醒后无法推送（先发一次 /鲸鱼 状态 可自动记住会话）")
+            logger.warning("[bili-whale] 还没配 OWNER_UMO，醒来时接不上聊天上下文（先发一次 /鲸鱼 状态 可自动记住会话）")
         dropped = self.store.prune(180)
         if dropped:
             logger.info("[bili-whale] 清掉了 %d 条超过半年的观看记录", dropped)
@@ -282,7 +282,7 @@ class BiliWhalePlugin(Star):
             await asyncio.sleep(TICK_SECONDS)
 
     async def _wake(self, *, manual: bool, skip: bool = False) -> str:
-        """真的唤醒一次：跑 agent、推送汇报。
+        """真的唤醒一次：跑 agent、落盘这一轮的痕迹。
 
         Args:
             manual: 是否人工触发。
@@ -297,7 +297,7 @@ class BiliWhalePlugin(Star):
             return ""
         umo = self.settings.owner_umo or self._fallback_umo
         if not umo:
-            logger.warning("[bili-whale] 没有推送会话，放弃这次唤醒")
+            logger.warning("[bili-whale] 没有可用的会话，放弃这次唤醒")
             return ""
 
         agent = WakeAgent(
@@ -392,7 +392,7 @@ class BiliWhalePlugin(Star):
         )
 
     async def _remember_session(self, umo: str) -> None:
-        """第一次收到 /鲸鱼 命令时，把当前会话记成推送目标。
+        """第一次收到 /鲸鱼 命令时，把当前会话记成主会话。
 
         Args:
             umo: 当前消息的会话标识。
@@ -403,10 +403,10 @@ class BiliWhalePlugin(Star):
         try:
             self.config.save_config()
         except Exception as exc:
-            logger.error("[bili-whale] 保存推送会话失败：%s", exc)
+            logger.error("[bili-whale] 保存主会话失败：%s", exc)
             return
         self.settings = Settings.from_config(self.config)
-        logger.info("[bili-whale] 已把当前会话记为推送目标：%s", umo)
+        logger.info("[bili-whale] 已把当前会话记为主会话：%s", umo)
 
     def _status_text(self) -> str:
         """状态命令要显示的东西，尽量一眼看出哪里没配好。"""
@@ -423,7 +423,7 @@ class BiliWhalePlugin(Star):
         ]
         lines.append(f"登录态：{'有（可写）' if self.settings.logged_in else '没有（只能读）'}")
         lines.append(f"ffmpeg：{self.ffmpeg or '没有（deep 模式只看文字）'}")
-        lines.append(f"推送会话：{self.settings.owner_umo or '未配置'}")
+        lines.append(f"主会话：{self.settings.owner_umo or '未配置'}")
         lines.append(f"上次唤醒：{self._last_run or '还没跑过'}")
         recent = self.store.watched_recent(1)
         lines.append(f"今天已看：{len(recent)} 条")
@@ -841,7 +841,7 @@ class BiliWhalePlugin(Star):
         if self._waking:
             return error_response("已经有一次唤醒在跑了，等它跑完")
         if not (self.settings.owner_umo or self._fallback_umo):
-            return error_response("还没有推送会话：先在聊天里给机器人发一次 /鲸鱼 状态")
+            return error_response("还没有主会话：先在聊天里给机器人发一次 /鲸鱼 状态")
 
         async def runner() -> None:
             try:
@@ -898,7 +898,7 @@ class BiliWhalePlugin(Star):
         )
 
     async def _session_options(self) -> list[dict]:
-        """最近和机器人说过话的会话，让「推送会话」可以直接选而不是手填。
+        """最近和机器人说过话的会话，让「主会话」可以直接选而不是手填。
 
         AstrBot 的会话标识是 平台id:消息类型:会话id，比如 星野璃月:FriendMessage:1756758977。
         平台 id 是机器人昵称而不是适配器名，手填很容易写错，所以优先给选项。

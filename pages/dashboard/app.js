@@ -108,7 +108,7 @@ const CONFIG_LAYOUT = [
   {
     title: "身份与推送",
     items: [
-      { key: "OWNER_UMO", label: "推送会话", type: "text", pickerKey: "sessions", hint: "汇报发到哪个会话，形如 星野璃月:FriendMessage:1756758977。不用手填：在聊天里发一次 /鲸鱼 状态 会自动写进来，或者在下面从最近的会话里选。" },
+      { key: "OWNER_UMO", label: "主会话", type: "text", pickerKey: "sessions", hint: "她跟你聊天的主要会话，形如 星野璃月:FriendMessage:1756758977。醒来时会读这里的最近几句来接着聊（她最后在别处说过话则优先用那边）。不用手填：发一次 /鲸鱼 状态 会自动写进来。" },
       { key: "OWNER_MID", label: "你的 B站 UID", type: "text", hint: "私信通道要用。打开自己的 B站 空间，地址栏 space.bilibili.com/ 后面那串数字。她只能发给你，而且必须互相关注才发得出去。" },
       { key: "OWNER_NAME", label: "怎么称呼你", type: "text", hint: "她在日记和汇报里怎么叫你。" },
       { key: "PROVIDER_ID", label: "模型", type: "select", optionsKey: "providers", hint: "留空 = 用当前会话的模型。" },

@@ -152,10 +152,8 @@ class WakeAgent:
             模型写给人看的汇报正文。
 
         Raises:
-            RuntimeError: 没配推送会话或拿不到模型。
+            RuntimeError: 拿不到模型。
         """
-        if not self.settings.owner_umo:
-            raise RuntimeError("还没配置「推送到哪个会话」（OWNER_UMO）")
         provider = await self._provider_id()
         event = self._make_event()
         prompt = await self._prompt(manual=manual)
