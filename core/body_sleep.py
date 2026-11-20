@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 BODY_PLUGIN = "astrbot_plugin_body_needs"
+SLEEP_CYCLE_PLUGIN = "astrbot_plugin_sleep_cycle"
 SLEEP_FILE = Path(BODY_PLUGIN) / "sleep.json"
 
 
@@ -106,31 +107,89 @@ def from_file(persona_id: str = "", now: float | None = None) -> dict[str, Any]:
     return normalise(entry, time.time() if now is None else now)
 
 
+def from_cycle_file(persona_id: str = "", now: float | None = None) -> dict[str, Any]:
+    """Read the companion sleep contract when the body plugin has none.
+
+    Args:
+        persona_id: Persona to look up; empty follows the file's current entry.
+        now: Unix timestamp, defaults to the current time.
+
+    Returns:
+        The normalised state, or awake when that file is missing too.
+    """
+    try:
+        from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
+    except Exception:
+        return _awake()
+    try:
+        path = (
+            Path(get_astrbot_plugin_data_path())
+            / SLEEP_CYCLE_PLUGIN
+            / "sleep.json"
+        )
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return _awake()
+    personas = payload.get("personas") if isinstance(payload, dict) else None
+    if not isinstance(personas, dict):
+        return _awake()
+    entry = personas.get(persona_id) if persona_id else None
+    if entry is None:
+        entry = personas.get(str(payload.get("current") or ""))
+    if entry is None and len(personas) == 1:
+        entry = next(iter(personas.values()))
+    return normalise(entry, time.time() if now is None else now)
+
+
+def _from_plugin(context: Any, name: str, stamp: float) -> dict[str, Any] | None:
+    """Ask one running plugin for a fresh snapshot, if it offers one."""
+    try:
+        star = context.get_registered_star(name)
+        plugin = getattr(star, "star_cls", None) if star else None
+        getter = getattr(plugin, "sleep_snapshot", None)
+        if callable(getter):
+            snapshot = getter()
+            if isinstance(snapshot, dict):
+                return normalise(snapshot, stamp)
+    except Exception:
+        pass
+    return None
+
+
 def read(
     context: Any = None,
     persona_id: str = "",
     now: float | None = None,
 ) -> dict[str, Any]:
-    """返回当前睡眠状态，优先向运行中的身体插件要一份新的。
+    """Return the current sleep state, preferring a live snapshot.
+
+    The body plugin is the primary owner of sleep. Until it ships its own
+    sleep contract, the small sleep-cycle companion supplies the same fields;
+    whichever source says "asleep" wins, so a stale file from one source can
+    never mask real sleep from the other.
 
     Args:
-        context: AstrBot context；给了就先问插件，答案不会是旧的。
-        persona_id: 读文件时用的人格 id。
-        now: unix 时间戳，默认此刻。
+        context: AstrBot context; when given, the running plugins are asked
+            first so the answer is never stale.
+        persona_id: Persona to look up in the file fallbacks.
+        now: Unix timestamp, defaults to the current time.
 
     Returns:
-        整理后的睡眠状态；身体插件不在时按醒着处理。
+        The normalised sleep state; awake when every source is absent.
     """
     stamp = time.time() if now is None else now
+    candidates: list[dict[str, Any]] = []
     if context is not None:
-        try:
-            star = context.get_registered_star(BODY_PLUGIN)
-            plugin = getattr(star, "star_cls", None) if star else None
-            getter = getattr(plugin, "sleep_snapshot", None)
-            if callable(getter):
-                snapshot = getter()
-                if isinstance(snapshot, dict):
-                    return normalise(snapshot, stamp)
-        except Exception:
-            pass
-    return from_file(persona_id, stamp)
+        for name in (BODY_PLUGIN, SLEEP_CYCLE_PLUGIN):
+            snapshot = _from_plugin(context, name, stamp)
+            if snapshot is not None:
+                candidates.append(snapshot)
+    candidates.append(from_file(persona_id, stamp))
+    candidates.append(from_cycle_file(persona_id, stamp))
+    for candidate in candidates:
+        if candidate.get("asleep"):
+            return candidate
+    for candidate in candidates:
+        if candidate.get("enabled"):
+            return candidate
+    return _awake()
