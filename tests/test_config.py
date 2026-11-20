@@ -12,7 +12,8 @@ from core.config import Settings, _as_list
 
 def test_defaults_when_empty():
     settings = Settings.from_config({})
-    assert settings.windows == "20:00-24:00"
+    # Empty windows mean "follow her awake hours", not a fixed evening window.
+    assert settings.windows == ""
     assert settings.skip_percent == 30
     assert settings.logged_in is False
 

@@ -25,7 +25,7 @@ from astrbot.api.star import Context, Star
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
-from .core import body_sleep
+from .core import activity, body_sleep
 from .core.agent import WakeAgent
 from .core.bili import BiliClient
 from .core.clock import Clock, parse_windows
@@ -158,7 +158,11 @@ class BiliWhalePlugin(Star):
         )
 
     @staticmethod
-    def _build_clock(settings: Settings) -> Clock:
+    def _build_clock(settings: Settings) -> Clock | None:
+        if not str(settings.windows or "").strip():
+            # Empty windows mean "follow her awake hours": the sleep plans
+            # decide when a browsing session fits.
+            return None
         return Clock(
             parse_windows(settings.windows, settings.wakes_per_window),
             skip_percent=settings.skip_percent,
@@ -221,7 +225,10 @@ class BiliWhalePlugin(Star):
         self._register_web_apis()
         self._running = True
         self._task = asyncio.create_task(self._clock_loop())
-        logger.info("[bili-whale] 生物钟已启动，%s", Clock.describe(self._plan_now()))
+        if self.clock is None:
+            logger.info("[bili-whale] 生物钟已启动：跟着她的清醒时间")
+        else:
+            logger.info("[bili-whale] 生物钟已启动，%s", Clock.describe(self._plan_now()))
 
     async def terminate(self) -> None:
         """插件被禁用或重载时收尾。"""
@@ -240,10 +247,49 @@ class BiliWhalePlugin(Star):
     # ── 生物钟 ──
 
     def _plan_now(self) -> dict:
+        if self.clock is None:
+            return {"action": "auto", "reason": "跟着她的清醒时间"}
         state = self.store.load_state()
         plan = self.clock.plan(state)
         self.store.save_state(state)
         return plan
+
+    async def _auto_tick(self, state: dict) -> None:
+        """Follow her awake window instead of fixed wake windows.
+
+        Two slots a day are spread through the awake window the body
+        publishes, skipping naps, the last hour before bed, and moments when
+        another companion plugin is already keeping her busy.
+        """
+        plan = body_sleep.read(self.context)
+        if plan.get("asleep") or plan.get("in_bed") or not plan.get("enabled"):
+            return
+        now_ts = time.time()
+        bedtime = float(plan.get("bedtime") or 0.0)
+        if bedtime and now_ts > bedtime - 3600:
+            return
+        nap_at = float(plan.get("nap_at") or 0.0)
+        if nap_at and nap_at - 600 <= now_ts <= nap_at + 3600:
+            return
+        persona = self.settings.persona_id or plan.get("persona") or "default"
+        today = datetime.now().strftime("%Y-%m-%d")
+        slot = activity.latest_slot(plan, persona, today, "bili", 2, now_ts)
+        if not slot or not (0 <= now_ts - slot <= 1800):
+            return
+        key = f"auto:{today}:{int(slot)}"
+        used = list(state.get("auto_slots") or [])
+        if key in used:
+            return
+        busy_until, busy_kind = activity.busy("astrbot_plugin_bili_whale", now_ts)
+        if busy_until > now_ts and activity._roll(persona, today, "bili-overlap") > 0.3:
+            logger.info("[bili-whale] 她正在%s，这次先不刷", busy_kind)
+            return
+        used.append(key)
+        state["auto_slots"] = used[-10:]
+        self.store.save_state(state)
+        activity.write("astrbot_plugin_bili_whale", "刷B站", persona, now_ts + 2700, 0.8)
+        logger.info("[bili-whale] 跟着她的作息醒来刷一会儿")
+        await self._wake(manual=False, skip=False)
 
     async def _clock_loop(self) -> None:
         """每分钟看一次：该醒了吗。"""
@@ -251,6 +297,10 @@ class BiliWhalePlugin(Star):
             try:
                 self._refresh()
                 state = self.store.load_state()
+                if self.clock is None:
+                    await self._auto_tick(state)
+                    await asyncio.sleep(TICK_SECONDS)
+                    continue
                 plan = self.clock.plan(state)
                 sleep_state = body_sleep.read(self.context) if self.clock.due(plan) else None
                 if self.clock.due(plan) and sleep_state and sleep_state["asleep"]:
@@ -427,12 +477,15 @@ class BiliWhalePlugin(Star):
             logger.error("[bili-whale] 保存主会话失败：%s", exc)
             return
         self.settings = Settings.from_config(self.config)
+        self.clock = self._build_clock(self.settings)
         logger.info("[bili-whale] 已把当前会话记为主会话：%s", umo)
 
     def _status_text(self) -> str:
         """状态命令要显示的东西，尽量一眼看出哪里没配好。"""
         state = self.store.load_state()
         plan = state.get("plan") or {}
+        if self.clock is None:
+            plan = {"action": "auto", "reason": "跟着她的清醒时间"}
         lines = [
             "🐟 养鱼 · 自己刷B站",
             f"额度：{self.guard.summary()}",

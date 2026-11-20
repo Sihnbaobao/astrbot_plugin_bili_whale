@@ -17,6 +17,19 @@ def _as_list(value: Any) -> list[str]:
     return [item.strip() for item in str(value or "").replace("，", ",").split(",") if item.strip()]
 
 
+def _windows(config: Any) -> str:
+    """Return the configured wake windows, keeping an explicit empty string.
+
+    An empty value means "follow her awake hours" and must not be replaced by
+    the historical default window, so this bypasses the generic getter.
+    """
+    try:
+        raw = config.get("WAKE_WINDOWS")
+    except AttributeError:
+        raw = None
+    return "" if raw is None else str(raw).strip()
+
+
 @dataclass(frozen=True)
 class Settings:
     """一份解析好的插件配置。"""
@@ -85,7 +98,7 @@ class Settings:
             owner_name=str(get("OWNER_NAME", "主人")) or "主人",
             persona_id=str(get("PERSONA_ID")).strip(),
             persona=str(get("PERSONA")).strip(),
-            windows=str(get("WAKE_WINDOWS", "20:00-24:00")),
+            windows=_windows(config),
             wakes_per_window=int(get("WAKES_PER_WINDOW", 1)),
             skip_percent=int(get("SKIP_PERCENT", 30)),
             min_gap_min=int(get("MIN_GAP_MINUTES", 10)),

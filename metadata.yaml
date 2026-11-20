@@ -8,7 +8,7 @@ desc: >-
   醒来时会回到她上次说话的那个会话，接得上你们之前聊到哪儿。
   带插件页面：扫码登录 B站（显示头像与昵称）、额度与作息、一键叫醒、按日期翻日记、在线改设置。
 help: 在插件页扫码登录 B站，设置推送会话；她会按自己的作息醒来、挑视频、看直播、写日记，必要时再叫你。
-version: 0.4.2
+version: 0.4.3
 author: Sihnbaobao
 repo: https://github.com/Sihnbaobao/astrbot_plugin_bili_whale
 astrbot_version: ">=4.9.0"
