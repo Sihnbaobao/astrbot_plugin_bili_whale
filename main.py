@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import random
 import re
 import shutil
 import time
@@ -24,6 +25,7 @@ from astrbot.api.star import Context, Star
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
+from .core import body_sleep
 from .core.agent import WakeAgent
 from .core.bili import BiliClient
 from .core.clock import Clock, parse_windows
@@ -250,7 +252,26 @@ class BiliWhalePlugin(Star):
                 self._refresh()
                 state = self.store.load_state()
                 plan = self.clock.plan(state)
-                if self.clock.due(plan):
+                sleep_state = body_sleep.read(self.context) if self.clock.due(plan) else None
+                if self.clock.due(plan) and sleep_state and sleep_state["asleep"]:
+                    # 到点了但她还在睡：不叫醒，等她自己醒来再刷。
+                    plan["at"] = max(
+                        time.time() + 60,
+                        float(sleep_state.get("wake_at") or 0)
+                        + random.uniform(120, 900),
+                    )
+                    plan["reason"] = "睡着了，等她醒来再刷"
+                    # The postponement may cross midnight; keep the plan dated
+                    # for the day it will actually run, or the clock rebuilds it.
+                    plan["date"] = datetime.fromtimestamp(plan["at"]).strftime("%Y-%m-%d")
+                    state["plan"] = plan
+                    self.store.save_state(state)
+                    logger.info(
+                        "[bili-whale] 她睡着了（%s），这一轮推迟到 %s",
+                        sleep_state.get("line") or sleep_state.get("kind"),
+                        datetime.fromtimestamp(plan["at"]).strftime("%H:%M"),
+                    )
+                elif self.clock.due(plan):
                     skip = plan.get("action") == "skip"
                     await self._wake(manual=False, skip=skip)
                     # 唤醒期间额度和计划都被写过，这里必须重新读，否则旧快照会覆盖掉新状态

@@ -1,0 +1,136 @@
+"""读 astrbot_plugin_body_needs 发布的睡眠状态。
+
+睡眠归身体插件管：什么时候困、什么时候睡着、什么时候醒、白天要不要午睡，
+都由它决定。刷B站这边只读契约，不自己排“几点该睡”的时间表。
+
+契约（data/plugin_data/astrbot_plugin_body_needs/sleep.json）::
+
+    {
+      "current": "<人格 id>",
+      "personas": {
+        "<人格 id>": {
+          "asleep": true,
+          "kind": "night" | "nap",
+          "since": <unix 秒>,
+          "wake_at": <unix 秒，未知时 0>,
+          "line": "已经睡下了",
+          "updated_at": "2026-11-21T03:00:00+08:00"
+        }
+      }
+    }
+
+wake_at 已经过去就按醒着处理：文件可能是几分钟前的，没人该在醒来后继续装睡。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+BODY_PLUGIN = "astrbot_plugin_body_needs"
+SLEEP_FILE = Path(BODY_PLUGIN) / "sleep.json"
+
+
+def _awake() -> dict[str, Any]:
+    """返回读不到任何东西时用的中性“醒着”状态。"""
+    return {
+        "asleep": False,
+        "enabled": False,
+        "persona": "",
+        "kind": "",
+        "since": 0.0,
+        "wake_at": 0.0,
+        "bedtime": 0.0,
+        "line": "",
+    }
+
+
+def normalise(entry: Any, now: float) -> dict[str, Any]:
+    """把契约里的一条记录整理成受检的小字典。
+
+    Args:
+        entry: sleep.json 或 sleep_snapshot() 里的单个人格对象。
+        now: 用来判断醒来时间是否已经过去的 unix 时间戳。
+
+    Returns:
+        中性状态的同名字段，其中 asleep 已按 now 重新判定。
+    """
+    if not isinstance(entry, dict) or entry.get("enabled") is False:
+        return _awake()
+    try:
+        wake_at = max(0.0, float(entry.get("wake_at") or 0.0))
+    except (TypeError, ValueError):
+        wake_at = 0.0
+    asleep = bool(entry.get("asleep")) and (wake_at <= 0.0 or now < wake_at)
+    return {
+        "asleep": asleep,
+        "enabled": True,
+        "persona": str(entry.get("persona_id") or entry.get("persona") or ""),
+        "kind": str(entry.get("kind") or ""),
+        "since": float(entry.get("since") or 0.0),
+        "wake_at": wake_at if asleep else 0.0,
+        "bedtime": float(entry.get("bedtime") or 0.0),
+        "line": str(entry.get("line") or ""),
+    }
+
+
+def from_file(persona_id: str = "", now: float | None = None) -> dict[str, Any]:
+    """身体插件没加载时，从磁盘读睡眠状态。
+
+    Args:
+        persona_id: 要查的人格；空串跟随文件里的 current。
+        now: unix 时间戳，默认此刻。
+
+    Returns:
+        整理后的状态；文件缺失或损坏时按醒着处理。
+    """
+    try:
+        from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
+    except Exception:
+        return _awake()
+    try:
+        path = Path(get_astrbot_plugin_data_path()) / SLEEP_FILE
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return _awake()
+    personas = payload.get("personas") if isinstance(payload, dict) else None
+    if not isinstance(personas, dict):
+        return _awake()
+    entry = personas.get(persona_id) if persona_id else None
+    if entry is None:
+        entry = personas.get(str(payload.get("current") or ""))
+    if entry is None and len(personas) == 1:
+        entry = next(iter(personas.values()))
+    return normalise(entry, time.time() if now is None else now)
+
+
+def read(
+    context: Any = None,
+    persona_id: str = "",
+    now: float | None = None,
+) -> dict[str, Any]:
+    """返回当前睡眠状态，优先向运行中的身体插件要一份新的。
+
+    Args:
+        context: AstrBot context；给了就先问插件，答案不会是旧的。
+        persona_id: 读文件时用的人格 id。
+        now: unix 时间戳，默认此刻。
+
+    Returns:
+        整理后的睡眠状态；身体插件不在时按醒着处理。
+    """
+    stamp = time.time() if now is None else now
+    if context is not None:
+        try:
+            star = context.get_registered_star(BODY_PLUGIN)
+            plugin = getattr(star, "star_cls", None) if star else None
+            getter = getattr(plugin, "sleep_snapshot", None)
+            if callable(getter):
+                snapshot = getter()
+                if isinstance(snapshot, dict):
+                    return normalise(snapshot, stamp)
+        except Exception:
+            pass
+    return from_file(persona_id, stamp)
