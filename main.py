@@ -36,6 +36,8 @@ from .core.store import Guard, Store, today_str
 
 PLUGIN_NAME = "astrbot_plugin_bili_whale"
 TICK_SECONDS = 60
+# 两次自主醒来之间的硬间隔：slot 计算可能因为身体插件刷新而漂，这条兜底
+AUTO_MIN_GAP = 5400
 PUSH_CHUNK = 1500
 RETRY_DELAY_SECONDS = 900
 MAX_WAKE_RETRIES = 2
@@ -255,7 +257,7 @@ class BiliWhalePlugin(Star):
         return plan
 
     async def _auto_tick(self, state: dict) -> None:
-        """Follow her awake window instead of fixed wake windows.
+        """跟着她的清醒时间决定要不要醒来刷一会儿。
 
         Two slots a day are spread through the awake window the body
         publishes, skipping naps, the last hour before bed, and moments when
@@ -271,24 +273,36 @@ class BiliWhalePlugin(Star):
         nap_at = float(plan.get("nap_at") or 0.0)
         if nap_at and nap_at - 600 <= now_ts <= nap_at + 3600:
             return
+        # 硬间隔：不管 slot 怎么算，一小时半内不醒第二次。
+        # slot 依赖 awake_since，而它可能被身体插件反复刷新 —— 只靠 slot 去重会连醒。
+        last = float(state.get("auto_woke_at") or 0.0)
+        if last and now_ts - last < AUTO_MIN_GAP:
+            return
         persona = self.settings.persona_id or plan.get("persona") or "default"
         today = datetime.now().strftime("%Y-%m-%d")
-        slot = activity.latest_slot(plan, persona, today, "bili", 2, now_ts)
-        if not slot or not (0 <= now_ts - slot <= 1800):
+        stamps = activity.slots(plan, persona, today, "bili", 2, now_ts)
+        due_index = -1
+        for index, stamp in enumerate(stamps):
+            if 0 <= now_ts - stamp <= 1800:
+                due_index = index
+                break
+        if due_index < 0:
             return
-        key = f"auto:{today}:{int(slot)}"
+        # 用"第几个 slot"当 key，不用时间戳：时间戳会漂，索引不会
+        key = f"auto:{today}:{due_index}"
         used = list(state.get("auto_slots") or [])
         if key in used:
             return
         busy_until, busy_kind = activity.busy("astrbot_plugin_bili_whale", now_ts)
-        if busy_until > now_ts and activity._roll(persona, today, "bili-overlap") > 0.3:
+        if busy_until > now_ts and activity.roll(persona, today, "bili-overlap") > 0.3:
             logger.info("[bili-whale] 她正在%s，这次先不刷", busy_kind)
             return
         used.append(key)
         state["auto_slots"] = used[-10:]
+        state["auto_woke_at"] = now_ts
         self.store.save_state(state)
         activity.write("astrbot_plugin_bili_whale", "刷B站", persona, now_ts + 2700, 0.8)
-        logger.info("[bili-whale] 跟着她的作息醒来刷一会儿")
+        logger.info("[bili-whale] 跟着她的作息醒来刷一会儿（第 %d 个时段）", due_index + 1)
         await self._wake(manual=False, skip=False)
 
     async def _clock_loop(self) -> None:

@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +33,7 @@ def _data_root() -> Path | None:
         return None
 
 
-def _roll(*parts: str) -> float:
+def roll(*parts: str) -> float:
     """Return a stable pseudo-random float in [0, 1) for the given parts."""
     digest = hashlib.sha1("|".join(parts).encode("utf-8")).digest()
     return int.from_bytes(digest[:4], "big") / 2**32
@@ -122,7 +123,13 @@ def awake_window(plan: dict[str, Any], now: float) -> tuple[float, float]:
     if plan.get("asleep"):
         start = max(start, float(plan.get("wake_at") or 0.0))
     if start <= 0:
-        start = now - 2 * 3600
+        # 没有起床时间时锚到当天 08:00，而不是 "now - 2 小时"：
+        # 用 now 当锚点的话，每跳一次窗口就往后挪一次，slot 会跟着漂，
+        # 去重用的 key 也就永远对不上（曾经因此每分钟醒一次）。
+        anchor = datetime.fromtimestamp(now).replace(
+            hour=8, minute=0, second=0, microsecond=0
+        )
+        start = anchor.timestamp()
     end = float(plan.get("bedtime") or 0.0)
     if end <= start:
         end = start + 10 * 3600
@@ -157,7 +164,7 @@ def slots(
     picked: list[float] = []
     for index in range(count):
         base = lo + span * index
-        offset = _roll(persona, day, kind, str(index)) * span * 0.85
+        offset = roll(persona, day, kind, str(index)) * span * 0.85
         picked.append(base + offset)
     nap = float(plan.get("nap_at") or 0.0)
     if nap:

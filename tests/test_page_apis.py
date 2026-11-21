@@ -419,3 +419,89 @@ def test_wake_without_session_is_rejected(tmp_path):
     response = asyncio.run(main.BiliWhalePlugin._api_wake(plugin))
     assert response.status_code == 400
     assert "推送会话" in body(response).get("message", "") or True
+
+
+def test_auto_tick_never_wakes_twice_in_a_row(tmp_path, monkeypatch):
+    """slot 漂了也不能连醒：90 分钟内只醒一次。"""
+    import asyncio
+    import time
+    from datetime import datetime
+
+    from astrbot_plugin_bili_whale.core import activity, body_sleep
+
+    plugin = make_plugin(tmp_path)
+    now = time.time()
+    plan = {
+        "enabled": True,
+        "asleep": False,
+        "awake_since": now - 3600,
+        "bedtime": now + 6 * 3600,
+        "nap_at": 0.0,
+    }
+    monkeypatch.setattr(body_sleep, "read", lambda *a, **k: dict(plan))
+    monkeypatch.setattr(activity, "slots", lambda *a, **k: [now - 60.0, now + 1800.0])
+    monkeypatch.setattr(activity, "busy", lambda *a, **k: (0.0, ""))
+    monkeypatch.setattr(activity, "write", lambda *a, **k: None)
+    woke: list[int] = []
+
+    async def fake_wake(**kwargs):
+        woke.append(1)
+
+    monkeypatch.setattr(plugin, "_wake", fake_wake)
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    state: dict = {}
+    asyncio.run(plugin._auto_tick(state))
+    assert len(woke) == 1
+    assert state["auto_slots"] == [f"auto:{today}:0"]
+
+    # 一分钟后（slot 还漂了）应该被硬间隔挡住
+    state2 = plugin.store.load_state()
+    monkeypatch.setattr(activity, "slots", lambda *a, **k: [now + 40.0, now + 1900.0])
+    asyncio.run(plugin._auto_tick(state2))
+    assert len(woke) == 1
+
+
+def test_auto_tick_dedupes_by_slot_index(tmp_path, monkeypatch):
+    """同一个 slot 只醒一次，即使时间戳漂了。"""
+    import asyncio
+    import time
+    from datetime import datetime
+
+    from astrbot_plugin_bili_whale.core import activity, body_sleep
+
+    plugin = make_plugin(tmp_path)
+    now = time.time()
+    today = datetime.now().strftime("%Y-%m-%d")
+    monkeypatch.setattr(
+        body_sleep,
+        "read",
+        lambda *a, **k: {
+            "enabled": True,
+            "asleep": False,
+            "awake_since": now - 600,
+            "bedtime": now + 6 * 3600,
+            "nap_at": 0.0,
+        },
+    )
+    monkeypatch.setattr(activity, "busy", lambda *a, **k: (0.0, ""))
+    monkeypatch.setattr(activity, "write", lambda *a, **k: None)
+    woke: list[int] = []
+
+    async def fake_wake(**kwargs):
+        woke.append(1)
+
+    monkeypatch.setattr(plugin, "_wake", fake_wake)
+
+    monkeypatch.setattr(activity, "slots", lambda *a, **k: [now - 60.0, now + 1800.0])
+    asyncio.run(plugin._auto_tick(plugin.store.load_state()))
+    assert len(woke) == 1
+
+    # 时间戳整体后移 100 秒，仍是第 0 个 slot：只绕过硬间隔，应该还是去重
+    monkeypatch.setattr(activity, "slots", lambda *a, **k: [now + 40.0, now + 1900.0])
+    state = plugin.store.load_state()
+    state["auto_woke_at"] = 0
+    plugin.store.save_state(state)
+    asyncio.run(plugin._auto_tick(plugin.store.load_state()))
+    assert len(woke) == 1
+    assert f"auto:{today}:0" in plugin.store.load_state()["auto_slots"]
