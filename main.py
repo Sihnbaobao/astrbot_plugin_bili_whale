@@ -273,6 +273,10 @@ class BiliWhalePlugin(Star):
         nap_at = float(plan.get("nap_at") or 0.0)
         if nap_at and nap_at - 600 <= now_ts <= nap_at + 3600:
             return
+        blocked_until, blocked_kind = body_sleep.blocked(plan, now_ts)
+        if blocked_until > now_ts:
+            logger.info("[bili-whale] 她正在%s，这次先不刷", blocked_kind)
+            return
         # 硬间隔：不管 slot 怎么算，一小时半内不醒第二次。
         # slot 依赖 awake_since，而它可能被身体插件反复刷新 —— 只靠 slot 去重会连醒。
         last = float(state.get("auto_woke_at") or 0.0)
@@ -316,8 +320,25 @@ class BiliWhalePlugin(Star):
                     await asyncio.sleep(TICK_SECONDS)
                     continue
                 plan = self.clock.plan(state)
-                sleep_state = body_sleep.read(self.context) if self.clock.due(plan) else None
-                if self.clock.due(plan) and sleep_state and sleep_state["asleep"]:
+                due = self.clock.due(plan)
+                sleep_state = body_sleep.read(self.context) if due else None
+                blocked_until, blocked_kind = (
+                    body_sleep.blocked(sleep_state, time.time())
+                    if sleep_state
+                    else (0.0, "")
+                )
+                if due and blocked_until > time.time():
+                    plan["at"] = max(time.time() + 60, blocked_until + 300)
+                    plan["reason"] = f"她正在{blocked_kind}，等她忙完再刷"
+                    plan["date"] = datetime.fromtimestamp(plan["at"]).strftime("%Y-%m-%d")
+                    state["plan"] = plan
+                    self.store.save_state(state)
+                    logger.info(
+                        "[bili-whale] 她正在%s，这一轮推迟到 %s",
+                        blocked_kind,
+                        datetime.fromtimestamp(plan["at"]).strftime("%H:%M"),
+                    )
+                elif due and sleep_state and sleep_state["asleep"]:
                     # 到点了但她还在睡：不叫醒，等她自己醒来再刷。
                     plan["at"] = max(
                         time.time() + 60,
@@ -335,7 +356,7 @@ class BiliWhalePlugin(Star):
                         sleep_state.get("line") or sleep_state.get("kind"),
                         datetime.fromtimestamp(plan["at"]).strftime("%H:%M"),
                     )
-                elif self.clock.due(plan):
+                elif due:
                     skip = plan.get("action") == "skip"
                     await self._wake(manual=False, skip=skip)
                     # 唤醒期间额度和计划都被写过，这里必须重新读，否则旧快照会覆盖掉新状态
